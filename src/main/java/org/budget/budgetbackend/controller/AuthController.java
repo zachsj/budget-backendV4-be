@@ -1,6 +1,7 @@
 package org.budget.budgetbackend.controller;
 
 import org.budget.budgetbackend.dto.LoginRequest;
+import org.budget.budgetbackend.dto.LoginResponse;
 import org.budget.budgetbackend.exception.UserNotFoundException;
 import org.budget.budgetbackend.model.User;
 import org.budget.budgetbackend.service.UserService;
@@ -25,12 +26,25 @@ public class AuthController {
         return new ResponseEntity<>(createdUser, HttpStatus.CREATED);
     }
 
-    @PostMapping("/login")
+    /*@PostMapping("/login")
     public ResponseEntity<User> login(@RequestBody LoginRequest loginRequest) {
         return userService.loginUser(loginRequest.getEmail(), loginRequest.getPassword())
                 .map(user -> new ResponseEntity<>(user, HttpStatus.OK))
                 .orElseThrow(() -> new InvalidCredentialsException("Invalid credentials"));
+    }*/
+
+    @PostMapping("/login")
+    public ResponseEntity<LoginResponse> login(@RequestBody LoginRequest loginRequest) {
+        return userService.loginUser(loginRequest.getEmail(), loginRequest.getPassword())
+                .map(user -> {
+                    LoginResponse response = new LoginResponse();
+                    response.setSessionToken(user.getSessionToken());
+                    response.setFullName(user.getFullName());
+                    return new ResponseEntity<>(response, HttpStatus.OK);
+                })
+                .orElseThrow(() -> new InvalidCredentialsException("Invalid credentials"));
     }
+
 
     @GetMapping("/profile")
     public ResponseEntity<User> getProfile(@RequestHeader(HttpHeaders.AUTHORIZATION) String authorizationHeader) {

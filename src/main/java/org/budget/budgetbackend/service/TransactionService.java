@@ -3,6 +3,7 @@ package org.budget.budgetbackend.service;
 import jakarta.transaction.Transactional;
 import org.budget.budgetbackend.dto.TransactionFilter;
 import org.budget.budgetbackend.exception.TransactionNotFoundException;
+import org.budget.budgetbackend.exception.UserNotFoundException;
 import org.budget.budgetbackend.model.*;
 import org.budget.budgetbackend.repository.AccountRepository;
 import org.budget.budgetbackend.repository.BudgetRepository;
@@ -27,21 +28,29 @@ public class TransactionService {
     private final AccountRepository accountRepository;
     private final BudgetRepository budgetRepository;
     private final RecurringSkipRepository recurringSkipRepository;
+    private final UserService userService;
 
     public TransactionService(TransactionRepository transactionRepository,
                               CategoryRepository categoryRepository,
                               AccountRepository accountRepository,
                               BudgetRepository budgetRepository,
-                              RecurringSkipRepository recurringSkipRepository
+                              RecurringSkipRepository recurringSkipRepository,
+                              UserService userService
+
     ) {
         this.transactionRepository = transactionRepository;
         this.categoryRepository = categoryRepository;
         this.accountRepository = accountRepository;
         this.budgetRepository = budgetRepository;
         this.recurringSkipRepository = recurringSkipRepository;
+        this.userService = userService;
     }
 
-    public Transaction addTransaction(Transaction transaction) {
+    public Transaction addTransaction(Transaction transaction, String token) {
+        User user = userService.findBySessionToken(token)
+                .orElseThrow(() -> new UserNotFoundException("User not found or token expired"));
+        transaction.setUser(user);
+
         // Handle budgetFrom ONLY if it's not income
         if (!"INCOME".equalsIgnoreCase(transaction.getTransactionType())) {
             if (transaction.getBudgetFrom() != null && transaction.getBudgetFrom().getId() != null) {
@@ -113,6 +122,7 @@ public class TransactionService {
             saved.setBudgetFrom(
                     budgetRepository.findById(saved.getBudgetFrom().getId()).orElse(null));
         }
+
 
         return saved;
 
@@ -198,24 +208,20 @@ public class TransactionService {
         }
     }
 
-    @Transactional
+    @Transactional // a series of operations completed successfully or not at all.
     public void deleteTransaction(Long id) {
         // Find the transaction to delete
         Transaction transaction = transactionRepository.findById(id)
                 .orElseThrow(() -> new TransactionNotFoundException("Transaction not found"));
 
-        // Get the account associated with the transaction
+        // Get the account associated with the transaction, so can update balance.
         Account account = transaction.getAccountFrom();
 
         // Normalize the string to avoid case issues (e.g., "income", "INCOME", etc.)
         String type = transaction.getTransactionType() != null ? transaction.getTransactionType().toUpperCase() : "";
-
         LocalDate today = LocalDate.now();
 
-        if (transaction.getRecurringParent() == null) {
-            recurringSkipRepository.deleteByParent(transaction);
-        }
-
+        //ensures a future transaction cannot adjust the balance.
         if (!transaction.getDate().isAfter(today)) {
             switch (type) {
                 case "EXPENSE":
@@ -231,36 +237,42 @@ public class TransactionService {
                     throw new IllegalArgumentException("Unsupported transaction type: " + type);
             }
 
-            // Save the updated account
+            // Save the updated account w new balance.
             accountRepository.save(account);
         }
 
+        // if not null, means it has a parent, so it's not the parent so proceed
+        if (transaction.getRecurringParent() != null) {
+            Transaction parent = transaction.getRecurringParent();
+            LocalDate date = transaction.getDate();
+            //if skip record does not exist for that date
+            if (!recurringSkipRepository.existsByParentAndDate(parent, date)) {
+                //then create & save a new recurringSkip entry, to indicate to skip it
+                //in future processing.
+                recurringSkipRepository.save(new RecurringSkip(parent, date));
+            }
+        }
+
+        //if null, means it doesn't have a parent, so it is the parent, so delete children
         if (transaction.getRecurringParent() == null) {
         List<Transaction> children = transactionRepository.findByRecurringParent(transaction);
             transactionRepository.deleteAll(children);
         }
 
-        // Handle skipping future recurring transactions
-        if (transaction.getRecurringParent() != null) {
-            Transaction parent = transaction.getRecurringParent();
-            LocalDate date = transaction.getDate();
-
-            if (!recurringSkipRepository.existsByParentAndDate(parent, date)) {
-                recurringSkipRepository.save(new RecurringSkip(parent, date));
-            }
+        //if null, means it doesn't have a parent, so it is the parent, so delete all skips
+        if (transaction.getRecurringParent() == null) {
+            recurringSkipRepository.deleteByParent(transaction);
         }
 
-        /*List<Transaction> children = transactionRepository.findByRecurringParent(transaction);
-        if (!children.isEmpty()) {
-            transactionRepository.deleteAll(children);
-        } */
-
-        // Delete the transaction
+        // Delete the transaction from the repository.
         transactionRepository.delete(transaction);
     }
 
 
-    public Page<Transaction> viewTransactions(TransactionFilter filter, Pageable pageable) {
+    public Page<Transaction> viewTransactions(TransactionFilter filter, Pageable pageable, String token) {
+        User user = userService.findBySessionToken(token)
+                .orElseThrow(() -> new UserNotFoundException("User not found or token expired"));
+
         LocalDate startDate = filter.getStartDate() != null ? LocalDate.parse(filter.getStartDate()) : null;
         LocalDate endDate = filter.getEndDate() != null ? LocalDate.parse(filter.getEndDate()) : null;
         AccountType accountFrom = filter.getAccountFrom();
@@ -271,7 +283,7 @@ public class TransactionService {
         }
 
         // Start with base query
-        List<Transaction> allTransactions = transactionRepository.findAll();
+        List<Transaction> allTransactions = transactionRepository.findByUser(user);
         List<Transaction> filtered = allTransactions.stream()
                 .filter(t -> {
                     LocalDate date = t.getDate(); //date of trans
@@ -337,19 +349,21 @@ public class TransactionService {
             // calcs next date based on most recent generated and if daily/weekly/monthly.
             LocalDate nextDate = calculateNextDate(latestGeneratedDate, parent.getRecurrence());
 
-            while (!nextDate.isAfter(maxDate)) {
-                //
+            while (!nextDate.isAfter(maxDate)) { //nextDate to generate not > calendar date
+                //if in the skip table
                 if (recurringSkipRepository.existsByParentAndDate(parent, nextDate)) {
+                    //move to the next date
                     nextDate = calculateNextDate(nextDate, parent.getRecurrence()); //added
-                    continue; // skip this one
+                    continue; // jump back to start of while loop
                 }
-
+                // checks if a child trans already exists for date & parent
                 boolean alreadyExists = transactionRepository.existsByDateAndRecurringParent_Id(nextDate, parent.getId());
-                if (!alreadyExists) {
+                if (!alreadyExists) { // if doesn't exist clone a new trans from parent.
                     Transaction newTransaction = createNewTransaction(parent, nextDate);
-                    newTransaction.setRecurringParent(parent);
-                    transactionRepository.save(newTransaction);
+                    newTransaction.setRecurringParent(parent); //set recurringParent pointer to the parent
+                    transactionRepository.save(newTransaction); //save to DB
                 }
+                //move to next date and back to start of while loop.
                 nextDate = calculateNextDate(nextDate, parent.getRecurrence());
             }
         }
@@ -403,18 +417,31 @@ public class TransactionService {
         if (!"none".equalsIgnoreCase(transaction.getRecurrence())) {
             newTransaction.setRecurrence(transaction.getRecurrence());
         } else {
-            newTransaction.setRecurrence(null); // or handle as desired
+            newTransaction.setRecurrence(null);
         }
 
         // Copy the categories from the original transaction
         if (transaction.getCategories() != null) {
+            System.out.println("Parent transaction categories:");
+            transaction.getCategories().forEach(cat ->
+                    System.out.println(" - ID: " + cat.getId() + ", Name: " + cat.getName())
+            );
+
             List<Category> newCategories = transaction.getCategories().stream()
                     .map(cat -> categoryRepository.findById(cat.getId())
                             .orElseThrow(() -> new RuntimeException("Invalid category ID: " + cat.getId())))
                     .toList();
+
+            System.out.println("New categories assigned to child:");
+            newCategories.forEach(cat ->
+                    System.out.println(" - ID: " + cat.getId() + ", Name: " + cat.getName())
+            );
+
+
             newTransaction.setCategories(newCategories);
         }
         else {
+            System.out.println("Parent transaction has no categories.");
             newTransaction.setCategories(new ArrayList<>());
         }
 

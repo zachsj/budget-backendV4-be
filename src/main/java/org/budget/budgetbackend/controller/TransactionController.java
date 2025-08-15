@@ -1,11 +1,14 @@
 package org.budget.budgetbackend.controller;
 
+import org.budget.budgetbackend.exception.UserNotFoundException;
 import org.budget.budgetbackend.model.Account;
 import org.budget.budgetbackend.model.AccountType;
 import org.budget.budgetbackend.model.Transaction;
+import org.budget.budgetbackend.model.User;
 import org.budget.budgetbackend.repository.AccountRepository;
 import org.budget.budgetbackend.service.TransactionService;
 import org.budget.budgetbackend.dto.TransactionFilter;
+import org.budget.budgetbackend.service.UserService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -15,8 +18,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
+import java.security.Principal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
@@ -27,16 +32,22 @@ import java.util.Optional;
 public class TransactionController {
     private final TransactionService transactionService;
     private final AccountRepository accountRepository;
+    private final UserService userService;
 
     // Constructor injection
-    public TransactionController(TransactionService transactionService, AccountRepository accountRepository) {
+    public TransactionController(TransactionService transactionService, AccountRepository accountRepository, UserService userService) {
         this.transactionService = transactionService;
         this.accountRepository = accountRepository;
+        this.userService = userService;
     }
 
-    @PostMapping
-    public ResponseEntity<Transaction> addTransaction(@RequestBody Transaction transaction) {
-        Transaction createdTransaction = transactionService.addTransaction(transaction);
+    @PostMapping public ResponseEntity<Transaction> addTransaction(
+            @RequestBody Transaction transaction,
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorizationHeader) {
+
+        String token = authorizationHeader.replace("Bearer ", "");
+
+        Transaction createdTransaction = transactionService.addTransaction(transaction, token);
         return ResponseEntity.status(HttpStatus.CREATED).body(createdTransaction);
     }
 
@@ -55,15 +66,18 @@ public class TransactionController {
         return ResponseEntity.noContent().build();
     }
 
-    @GetMapping
-    public ResponseEntity<Page<Transaction>> viewTransactions(
+    @GetMapping public ResponseEntity<Page<Transaction>> viewTransactions(
             @RequestParam(required = false) String startDate,
             @RequestParam(required = false) String endDate,
             //@RequestParam(required = false) Long categoryId,
-            @RequestParam(required = false) Long budgetFromId,
-            @RequestParam(required = false) Long accountFromId,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
+             @RequestParam(required = false) Long budgetFromId,
+             @RequestParam(required = false) Long accountFromId,
+             @RequestParam(defaultValue = "0") int page,
+             @RequestParam(defaultValue = "10") int size,
+            @RequestHeader(HttpHeaders.AUTHORIZATION) String authorizationHeader
+        ) {
+
+        String token = authorizationHeader.replace("Bearer ", "");
 
         TransactionFilter filter = new TransactionFilter();
         filter.setStartDate(startDate);
@@ -72,20 +86,21 @@ public class TransactionController {
         filter.setBudgetFromId(budgetFromId);
 
         if (accountFromId != null) {
-            Optional<Account> optionalAccountType = accountRepository.findById(accountFromId);
-            if (optionalAccountType.isPresent()) {
-                Account account = optionalAccountType.get();
-                filter.setAccountFrom(account.getType());
-            } else {
-                // Handle the case where the account is not found (optional)
-                filter.setAccountFrom(null);
+             Optional<Account> optionalAccountType = accountRepository.findById(accountFromId);
+             if (optionalAccountType.isPresent()) {
+                 Account account = optionalAccountType.get();
+                 filter.setAccountFrom(account.getType());
+             } else {
+                 // Handle the case where the account is not found (optional)
+                 filter.setAccountFrom(null);
+             }
             }
-        }
 
         Pageable pageable = PageRequest.of(page, size, Sort.by("date").descending());
-        Page<Transaction> transactions = transactionService.viewTransactions(filter, pageable);
+        Page<Transaction> transactions = transactionService.viewTransactions(filter, pageable, token);
         return ResponseEntity.ok(transactions);
     }
+
 
     @PostMapping("/generate")
     public ResponseEntity<Void> generateFutureTransactions(@RequestParam("until") String untilDate) {

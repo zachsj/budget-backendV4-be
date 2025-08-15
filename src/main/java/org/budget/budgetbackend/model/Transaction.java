@@ -51,6 +51,11 @@ public class Transaction {
     @ElementCollection //means does not represent a relationship to another entity.
     private List<String> tags = new ArrayList<>();
 
+    @ManyToOne
+    @JoinColumn(name = "user_id")
+    private User user;
+
+
     public Long getId() {
         return id;
     }
@@ -138,6 +143,14 @@ public class Transaction {
 
     public void setTags(List<String> tags) {
         this.tags = tags;
+    }
+
+    public User getUser() {
+        return user;
+    }
+
+    public void setUser(User user) {
+        this.user = user;
     }
 }
 

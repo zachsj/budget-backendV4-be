@@ -46,4 +46,6 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
     List<Transaction> findByBudgetFromAndDateBetween(Budget budget, LocalDate startDate, LocalDate endDate);
     List<Transaction> findByRecurringParent(Transaction parent);
     List<Transaction> findAll();
+    List<Transaction> findByUser(User user);
+
 }
